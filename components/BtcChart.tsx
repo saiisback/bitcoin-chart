@@ -16,9 +16,19 @@ type Candle = {
 
 type StoredLine = { id: string; price: number };
 
+type Interval = '15m' | '1h';
+
 const LS_KEY = 'btc-hlines-v1';
 const HIT_PIXELS = 8;
 const LINE_COLOR = '#e0a82e';
+
+// 7 days of history for each interval.
+const INTERVAL_LIMITS: Record<Interval, number> = {
+  '15m': 7 * 24 * 4,
+  '1h': 7 * 24,
+};
+
+const INTERVALS: Interval[] = ['15m', '1h'];
 
 function loadLines(): StoredLine[] {
   if (typeof window === 'undefined') return [];
@@ -42,6 +52,7 @@ function saveLines(lines: StoredLine[]) {
 
 export default function BtcChart() {
   const containerRef = useRef<HTMLDivElement | null>(null);
+  const [interval, setInterval] = useState<Interval>('1h');
   const [price, setPrice] = useState<number | null>(null);
   const [openPrice, setOpenPrice] = useState<number | null>(null);
   const [flash, setFlash] = useState<'up' | 'down' | null>(null);
@@ -56,10 +67,11 @@ export default function BtcChart() {
     let ws: WebSocket | null = null;
     let flashTimer: ReturnType<typeof setTimeout> | null = null;
     let lastPrice: number | null = null;
+    const container = containerRef.current;
 
-    // id -> live IPriceLine handle (rebuilt after chart ready)
     const liveLines = new Map<string, IPriceLine>();
     let stored: StoredLine[] = loadLines();
+    const klineStream = `btcusdt@kline_${interval}`;
 
     const persist = () => {
       saveLines(stored);
@@ -67,12 +79,11 @@ export default function BtcChart() {
     };
 
     const onContextMenu = (ev: MouseEvent) => {
-      if (!series || !containerRef.current) return;
+      if (!series || !container) return;
       ev.preventDefault();
-      const rect = containerRef.current.getBoundingClientRect();
+      const rect = container.getBoundingClientRect();
       const y = ev.clientY - rect.top;
 
-      // Hit-test existing lines first (pixel proximity).
       for (const line of stored) {
         const coord = series.priceToCoordinate(line.price);
         if (coord != null && Math.abs(coord - y) <= HIT_PIXELS) {
@@ -96,7 +107,7 @@ export default function BtcChart() {
         price: rounded,
         color: LINE_COLOR,
         lineWidth: 1,
-        lineStyle: 2, // dashed
+        lineStyle: 2,
         axisLabelVisible: true,
         title: `$${rounded.toLocaleString()}`,
       });
@@ -120,11 +131,11 @@ export default function BtcChart() {
       const { createChart, CandlestickSeries, CrosshairMode } = await import(
         'lightweight-charts'
       );
-      if (cancelled || !containerRef.current) return;
+      if (cancelled || !container) return;
 
-      chart = createChart(containerRef.current, {
-        width: containerRef.current.clientWidth,
-        height: containerRef.current.clientHeight,
+      chart = createChart(container, {
+        width: container.clientWidth,
+        height: container.clientHeight,
         layout: { background: { color: '#0e1116' }, textColor: '#c9d1d9' },
         grid: {
           vertLines: { color: '#1f2530' },
@@ -149,8 +160,9 @@ export default function BtcChart() {
       });
 
       try {
+        const limit = INTERVAL_LIMITS[interval];
         const res = await fetch(
-          'https://api.binance.com/api/v3/klines?symbol=BTCUSDT&interval=1h&limit=168',
+          `https://api.binance.com/api/v3/klines?symbol=BTCUSDT&interval=${interval}&limit=${limit}`,
         );
         if (!res.ok) throw new Error('Binance ' + res.status);
         const raw = (await res.json()) as unknown[][];
@@ -174,7 +186,6 @@ export default function BtcChart() {
         if (!cancelled) setError(e instanceof Error ? e.message : String(e));
       }
 
-      // Rebuild persisted lines on the live series.
       for (const line of stored) {
         const handle = series.createPriceLine({
           price: line.price,
@@ -188,20 +199,19 @@ export default function BtcChart() {
       }
       setLineCount(stored.length);
 
-      containerRef.current.addEventListener('contextmenu', onContextMenu);
+      container.addEventListener('contextmenu', onContextMenu);
 
       resizeHandler = () => {
-        if (!containerRef.current || !chart) return;
+        if (!container || !chart) return;
         chart.applyOptions({
-          width: containerRef.current.clientWidth,
-          height: containerRef.current.clientHeight,
+          width: container.clientWidth,
+          height: container.clientHeight,
         });
       };
       window.addEventListener('resize', resizeHandler);
 
-      // Combined stream: per-trade ticks + 1h kline updates.
       ws = new WebSocket(
-        'wss://stream.binance.com:9443/stream?streams=btcusdt@trade/btcusdt@kline_1h',
+        `wss://stream.binance.com:9443/stream?streams=btcusdt@trade/${klineStream}`,
       );
       ws.onmessage = (ev) => {
         if (cancelled || !series) return;
@@ -218,15 +228,9 @@ export default function BtcChart() {
         if (stream.endsWith('@trade')) {
           const p = parseFloat(d.p as string);
           if (Number.isFinite(p)) tick(p);
-        } else if (stream.endsWith('@kline_1h')) {
+        } else if (stream === klineStream) {
           const k = d.k as
-            | {
-                t: number;
-                o: string;
-                h: string;
-                l: string;
-                c: string;
-              }
+            | { t: number; o: string; h: string; l: string; c: string }
             | undefined;
           if (!k) return;
           series.update({
@@ -246,12 +250,12 @@ export default function BtcChart() {
       if (flashTimer) clearTimeout(flashTimer);
       if (ws) ws.close();
       if (resizeHandler) window.removeEventListener('resize', resizeHandler);
-      if (containerRef.current) {
-        containerRef.current.removeEventListener('contextmenu', onContextMenu);
+      if (container) {
+        container.removeEventListener('contextmenu', onContextMenu);
       }
       if (chart) chart.remove();
     };
-  }, []);
+  }, [interval]);
 
   const chg =
     price != null && openPrice != null
@@ -295,6 +299,33 @@ export default function BtcChart() {
             </span>
           )}
         </div>
+
+        <div
+          role="tablist"
+          aria-label="Candle interval"
+          className="flex overflow-hidden rounded border border-[#2a313c]"
+        >
+          {INTERVALS.map((iv) => {
+            const active = iv === interval;
+            return (
+              <button
+                key={iv}
+                type="button"
+                role="tab"
+                aria-selected={active}
+                onClick={() => setInterval(iv)}
+                className={`px-3 py-1 text-xs font-medium transition-colors ${
+                  active
+                    ? 'bg-[#1f2530] text-white'
+                    : 'text-[#8a93a3] hover:text-white'
+                }`}
+              >
+                {iv}
+              </button>
+            );
+          })}
+        </div>
+
         <span className="text-xs text-[#8a93a3]">
           live · Binance · right-click chart to add/remove line · {lineCount}{' '}
           line{lineCount === 1 ? '' : 's'}
