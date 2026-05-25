@@ -16,19 +16,32 @@ type Candle = {
 
 type StoredLine = { id: string; price: number };
 
-type Interval = '15m' | '1h';
+type Interval = '15m' | '1h' | '7d';
 
 const LS_KEY = 'btc-hlines-v1';
 const HIT_PIXELS = 8;
 const LINE_COLOR = '#e0a82e';
 
-// 7 days of history for each interval.
-const INTERVAL_LIMITS: Record<Interval, number> = {
-  '15m': 7 * 24 * 4,
-  '1h': 7 * 24,
+// UI interval -> Binance kline interval.
+const BINANCE_INTERVAL: Record<Interval, string> = {
+  '15m': '15m',
+  '1h': '1h',
+  '7d': '1d',
 };
 
-const INTERVALS: Interval[] = ['15m', '1h'];
+const INTERVAL_LIMITS: Record<Interval, number> = {
+  '15m': 7 * 24 * 4, // 7 days
+  '1h': 7 * 24, //     7 days
+  '7d': 180, //        ~6 months of daily candles
+};
+
+const RANGE_LABEL: Record<Interval, string> = {
+  '15m': '7d',
+  '1h': '7d',
+  '7d': '6mo',
+};
+
+const INTERVALS: Interval[] = ['15m', '1h', '7d'];
 
 function loadLines(): StoredLine[] {
   if (typeof window === 'undefined') return [];
@@ -71,7 +84,8 @@ export default function BtcChart() {
 
     const liveLines = new Map<string, IPriceLine>();
     let stored: StoredLine[] = loadLines();
-    const klineStream = `btcusdt@kline_${interval}`;
+    const binanceInterval = BINANCE_INTERVAL[interval];
+    const klineStream = `btcusdt@kline_${binanceInterval}`;
 
     const persist = () => {
       saveLines(stored);
@@ -162,7 +176,7 @@ export default function BtcChart() {
       try {
         const limit = INTERVAL_LIMITS[interval];
         const res = await fetch(
-          `https://api.binance.com/api/v3/klines?symbol=BTCUSDT&interval=${interval}&limit=${limit}`,
+          `https://api.binance.com/api/v3/klines?symbol=BTCUSDT&interval=${binanceInterval}&limit=${limit}`,
         );
         if (!res.ok) throw new Error('Binance ' + res.status);
         const raw = (await res.json()) as unknown[][];
@@ -295,7 +309,7 @@ export default function BtcChart() {
               }`}
             >
               {chgPositive ? '+' : ''}
-              {chg.toFixed(2)}% · 7d
+              {chg.toFixed(2)}% · {RANGE_LABEL[interval]}
             </span>
           )}
         </div>
